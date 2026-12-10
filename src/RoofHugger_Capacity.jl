@@ -293,6 +293,16 @@ function plot_profiles(pl, ifl, li, out_dir)
     fit_section!(fig, ax, extrema(P[:, 1]), extrema(P[:, 2]); width = 300)
     save(joinpath(out_dir, "existing_purlin.png"), fig; px_per_unit = 2); figs["existing_purlin"] = "existing_purlin.png"
 
+    # one figure per purlin type (section k of the model is purlin type k), for the client report
+    for k in 1:maximum(li.assignment)
+        Pk, tk = pl.cross_section_data[k].node_geometry, pl.inputs.cross_section_dimensions[k][2]
+        fig = Figure(size = (520, 620), backgroundcolor = :white)
+        ax = section_axis(fig, (1, 1), "Purlin type $k — $(li.types[k])")
+        poly!(ax, band(Pk[:, 1], Pk[:, 2], tk); color = STEEL_GRAY)
+        fit_section!(fig, ax, extrema(Pk[:, 1]), extrema(Pk[:, 2]); width = 300)
+        save(joinpath(out_dir, "purlin_type_$k.png"), fig; px_per_unit = 2); figs["purlin_type_$k"] = "purlin_type_$k.png"
+    end
+
     I = C[np+1:end, :]   # the RoofHugger alone, in the orientation it takes on the purlin
     ti = ifl.inputs.roof_hugger_cross_section_dimensions[1][1]
     fig = Figure(size = (520, 420), backgroundcolor = :white)
@@ -365,6 +375,26 @@ function plot_case(r, title, path)
     colsize!(fig.layout, 2, Fixed(250))
     colgap!(fig.layout, 12)
     rowgap!(fig.layout, 10)
+    save(path, fig; px_per_unit = 1.5)
+    return path
+end
+
+"Vertical deflection along the line at the allowable pressure, with the governing failure location marked (client report)."
+function plot_deflection(r, path)
+    c = r.curves
+    fig = Figure(size = (900, 420), fontsize = 14, backgroundcolor = :white)
+    ax = Axis(fig[1, 1]; xlabel = "Distance along the purlin line (ft)", ylabel = "Vertical deflection (in., up +)",
+              xgridstyle = :dot, ygridstyle = :dot)
+    vlines!(ax, r.supports_ft; color = :gray60, linestyle = :dot, label = "Supports")
+    # the model's v is positive downward; plot -v so the line bends the way the purlin does (gravity down, uplift up)
+    lines!(ax, c.z_ft, -c.v_in; color = :steelblue, linewidth = 2.5, label = "Deflection at the allowable pressure")
+    i = argmin(abs.(c.z_ft .- r.failure_location_ft))
+    scatter!(ax, [c.z_ft[i]], [-c.v_in[i]]; color = :red, marker = :xcross, markersize = 16,
+             label = @sprintf("Failure location, %.1f ft", r.failure_location_ft))
+    hlines!(ax, [0.0]; color = :gray40, linewidth = 0.8)
+    lim = max(1.0, 1.25 * maximum(abs.(c.v_in)))
+    ylims!(ax, -lim, lim)
+    Legend(fig[2, 1], ax; orientation = :horizontal, framevisible = false, labelsize = 12)
     save(path, fig; px_per_unit = 1.5)
     return path
 end
@@ -667,6 +697,8 @@ function run_capacity_analysis(inputs, output_dir, cfsm; roof_hugger_data = noth
                          (:retrofit_gravity, "Roof Hugger retrofit — gravity"), (:retrofit_uplift, "Roof Hugger retrofit — uplift"))
         plot_case(cases[key], title, joinpath(fig_dir, "$key.png"))
         figures[String(key)] = rel("$key.png")
+        plot_deflection(cases[key], joinpath(fig_dir, "$(key)_deflection.png"))
+        figures["$(key)_deflection"] = rel("$(key)_deflection.png")
     end
     plot_summary(cases, joinpath(fig_dir, "summary.png"))
     figures["summary"] = rel("summary.png")

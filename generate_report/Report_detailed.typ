@@ -103,13 +103,20 @@
   ),
 )
 
-#let _case(r, fig, title, caption) = [
+#let _case(r, key, title, caption) = [
   == #title
   #_case_table(r, caption)
   #figure(
-    image(fig, width: 100%),
+    image(cap.figures.at(key), width: 100%),
     caption: [#caption -- demand-to-capacity ratios of every limit state at the allowable pressure (red circle: governing location), strong-axis moment $M_x$ against the allowable strength $M_(n ell)$ along the line, and vertical deflection],
   )
+  #let defl = cap.figures.at(key + "_deflection", default: none)
+  #if defl != none {
+    figure(
+      image(defl, width: 95%),
+      caption: [#caption -- vertical deflection along the purlin line at the allowable pressure, with the governing failure location marked],
+    )
+  }
 ]
 
 // full cFSM model table
@@ -419,10 +426,24 @@ The local buckling moment of the bare Roof Hugger is determined independently of
   caption: [Span configuration: #if ln.spans_ft.len() > 1 [purlins lapped over the interior frame supports, ] else [single span, ]span lengths in ft, frame flange width #_fix(ln.frame_flange_width_in, d: 1) in. (horizontal to scale, vertical exaggerated 3×)],
 )
 
-#figure(
-  image(cap.profiles.existing_purlin, width: 40%),
-  caption: [Existing purlin, #ln.purlin_types.at(0)],
-)
+// purlin geometry: one figure per purlin type (falls back to the first segment's purlin for older results)
+#let _n_types = calc.max(..ln.assignment)
+#let _purlin_figs = range(1, _n_types + 1).map(k => cap.profiles.at("purlin_type_" + str(k), default: none))
+#if _purlin_figs.all(f => f != none) {
+  figure(
+    grid(
+      columns: _n_types * (1fr,),
+      gutter: 1em,
+      .._purlin_figs.map(f => image(f, width: if _n_types == 1 { 40% } else { 90% })),
+    ),
+    caption: if _n_types == 1 [Existing purlin, #ln.purlin_types.at(0)] else [Existing purlin types #range(1, _n_types + 1).map(str).join(", ", last: " and "), left to right: #ln.purlin_types.join(", ")],
+  )
+} else {
+  figure(
+    image(cap.profiles.existing_purlin, width: 40%),
+    caption: [Existing purlin, #ln.purlin_types.at(0)],
+  )
+}
 
 #_tbl([Segments along the purlin line, left to right],
   (auto, auto, 2fr, auto, auto),
@@ -454,9 +475,9 @@ The local buckling moment of the bare Roof Hugger is determined independently of
 ]
 
 #pagebreak()
-#_case(cap.existing_gravity, cap.figures.existing_gravity, [Gravity], [Existing purlin line, gravity])
+#_case(cap.existing_gravity, "existing_gravity", [Gravity], [Existing purlin line, gravity])
 #pagebreak()
-#_case(cap.existing_uplift, cap.figures.existing_uplift, [Uplift], [Existing purlin line, uplift])
+#_case(cap.existing_uplift, "existing_uplift", [Uplift], [Existing purlin line, uplift])
 #pagebreak()
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -616,9 +637,9 @@ separately for the section away from the punch-out and for the net section at th
 #_wc_table(det.retrofit_web_crippling, [Retrofit -- purlin web crippling strength at the supports (the Roof Hugger bears on the purlin flange)])
 
 #pagebreak()
-#_case(cap.retrofit_gravity, cap.figures.retrofit_gravity, [Gravity], [Roof Hugger retrofit, gravity])
+#_case(cap.retrofit_gravity, "retrofit_gravity", [Gravity], [Roof Hugger retrofit, gravity])
 #pagebreak()
-#_case(cap.retrofit_uplift, cap.figures.retrofit_uplift, [Uplift], [Roof Hugger retrofit, uplift])
+#_case(cap.retrofit_uplift, "retrofit_uplift", [Uplift], [Roof Hugger retrofit, uplift])
 #pagebreak()
 
 // ════════════════════════════════════════════════════════════════════════════
