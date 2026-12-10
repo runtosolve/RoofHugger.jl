@@ -10,8 +10,6 @@ RoofHugger = "81b2e6b6-b7f4-4910-9a11-8266460f9833"
 JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
 PurlinLine = "720b0b74-7d22-47cf-9c9b-19f6078eb386"
 StructTypes = "856f2bd8-1eba-4b0a-8007-ebc267875bd4"
-ThinWalledBeam = "1c93ddf5-a21f-4e01-8bde-98213f7f7d54"
-ThinWalledBeamColumn = "79be238d-76c4-453b-a7f7-71368c01feb5"
 PlautBeamColumnElement = "a45b55a3-f080-4392-acba-796e05a72a03"
 PlautBeamElement = "1ae087d9-73e4-4680-9675-1d6b63e7ecef"
 AISIS100 = "01f7396e-a581-4110-84fa-e8964400bef8"
@@ -40,13 +38,11 @@ FornbergFiniteDiff = {rev = "main", url = "https://github.com/runtosolve/Fornber
 RoofHugger = {path = ".."}
 InternalForces = {rev = "main", url = "https://github.com/runtosolve/InternalForces.jl.git"}
 LinesCurvesNodes = {rev = "main", url = "https://github.com/runtosolve/LinesCurvesNodes.jl.git"}
-# Pinned to the releases PurlinLine 0.3.1 and RoofHugger support (PlautBeamColumnElement 0.3.0, PlautBeamElement
-# 0.4.0); main has moved on to 0.4.0 / 0.5.0 (moment-coupling geometric terms), which PurlinLine does not allow yet.
+# Pinned to the releases PurlinLine 0.3.2 and RoofHugger support (PlautBeamColumnElement 0.3.0, PlautBeamElement
+# 0.6.0, per-element sections).
 PlautBeamColumnElement = {rev = "934266284178b6dcc4450f87f7e47d089eed5233", url = "https://github.com/runtosolve/PlautBeamColumnElement.jl.git"}
-PlautBeamElement = {rev = "b4280fe3efd1fb2b8954d634f825678b155793dd", url = "https://github.com/runtosolve/PlautBeamElement.jl.git"}
+PlautBeamElement = {rev = "0a3b8774f47083d1883a36e1852401a93c42598d", url = "https://github.com/runtosolve/PlautBeamElement.jl.git"}
 PurlinLine = {path = "../../PurlinLine"}
 ScrewConnections = {rev = "main", url = "https://github.com/runtosolve/ScrewConnections.jl.git"}
 SectionProperties = {rev = "main", url = "https://github.com/runtosolve/SectionProperties.jl.git"}
-ThinWalledBeam = {rev = "main", url = "https://github.com/runtosolve/ThinWalledBeam.jl.git"}
-ThinWalledBeamColumn = {rev = "main", url = "https://github.com/runtosolve/ThinWalledBeamColumn.jl.git"}
 cFSM = {rev = "main", url = "https://github.com/runtosolve/cFSM.jl.git"}

@@ -1,6 +1,6 @@
 module RoofHugger
 
-using PurlinLine, CUFSM, NumericalIntegration, ThinWalledBeam, PlautBeamColumnElement, AISIS100, ScrewConnections, CrossSectionGeometry, SectionProperties
+using PurlinLine, CUFSM, NumericalIntegration, PlautBeamElement, PlautBeamColumnElement, AISIS100, ScrewConnections, CrossSectionGeometry, SectionProperties
 
 
 export define, analysis, capacity
@@ -102,7 +102,7 @@ mutable struct RoofHuggerObject
     purlin_web_crippling::Array{PurlinLine.WebCripplingData}
     roof_hugger_web_crippling::Array{PurlinLine.WebCripplingData}
 
-    model::ThinWalledBeam.Model
+    model::Any   #PlautBeamElement results in ThinWalledBeam.Model shape (.inputs, .outputs)
 
     deck_springs::DeckSprings
 
@@ -1855,7 +1855,7 @@ function discretize_roof_hugger_purlin_line(roof_hugger_purlin_line)
     #Define the hugger+purlin segment properties.
     num_segments = size(roof_hugger_purlin_line.inputs.segments)[1]
 
-    #Intialize data structure for ThinWalledBeam member_definitions.
+    #Intialize data structure for the beam model member_definitions.
     member_definitions = Vector{Tuple{Float64, Float64, Int64, Int64}}(undef, num_segments)
 
     #Loop over the hugger+purlin segments.
@@ -2096,13 +2096,15 @@ function calculate_roof_hugger_web_crippling_strength(roof_hugger_purlin_line)
 end
 
 
+#Named for the old ThinWalledBeam solver; it now feeds plaut_beam_solve (PlautBeamElement), which rebuilds the
+#section, spring and load-offset inputs per segment and uses z, qx, qy, supports and end conditions from here.
 function thin_walled_beam_interface(roof_hugger_purlin_line)
 
     #Discretize purlin line.
     # member_definitions, dz, z, m = discretize_roof_hugger_purlin_line(roof_hugger_purlin_line)
     member_definitions, dz, z, m = PurlinLine.discretize_purlin_line(roof_hugger_purlin_line)
 
-    #Define ThinWalledBeam section property inputs.
+    #Define beam model section property inputs.
     #Ix Iy Ixy J Cw
 
     num_nodes = length(z)
@@ -2118,7 +2120,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
 
   
 
-    #Define the lateral and rotational stiffness magnitudes for ThinWalledBeam.
+    #Define the lateral and rotational stiffness magnitudes for the beam model.
 
 
     #There will be two sets of springs, one for the existing deck and one for the new deck.
@@ -2149,7 +2151,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
     # kx[1] .= kx_segments[m]
     # kϕ[1] .= kϕ_segments[m]
 
-    #Define the lateral spring location for ThinWalledBeam.    
+    #Define the lateral spring location for the beam model.    
 
     #Calculate the y-distance from the RoofHugger + purlin shear center to the existing deck lateral translational spring.
     # spring_location_segment = Vector{Float64}(undef, num_purlin_sections)
@@ -2204,7 +2206,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
     # kx[2] .= kx_segments[m]
     # kϕ[2] .= kϕ_segments[m]
 
-    #Define the lateral spring location for ThinWalledBeam.    
+    #Define the lateral spring location for the beam model.    
 
     #Calculate the y-distance from the RoofHugger + purlin shear center to the new deck lateral translational spring.
     # spring_location_segment = Vector{Float64}(undef, num_purlin_sections)
@@ -2244,7 +2246,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
     # ay_kx[2] = Mesh.create_line_element_property_array(member_definitions, m, dz, spring_location_segment, 3, 1)
 
 
-    #Define purlin line support locations for ThinWalledBeam.  If there are anti-roll clips assume purlin is fixed in rotation at a frame support. If the purlins are connected to the frame just at the purlin bottom flange, assumed the purlin is free to rotate at the support.
+    #Define purlin line support locations for the beam model.  If there are anti-roll clips assume purlin is fixed in rotation at a frame support. If the purlins are connected to the frame just at the purlin bottom flange, assumed the purlin is free to rotate at the support.
 
 
 
@@ -2298,7 +2300,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
 
     # end
 
-    #Define purlin line end boundary conditions for ThinWalledBeam.
+    #Define purlin line end boundary conditions for the beam model.
 
     end_boundary_conditions = Array{String}(undef, 2)
 
@@ -2320,7 +2322,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
         end_boundary_conditions[2] = "free"  #cantilever
     end
 
-    #Calculate load magnitudes from user-defined pressure for ThinWalledBeam.
+    #Calculate load magnitudes from user-defined pressure for the beam model.
     q = roof_hugger_purlin_line.applied_pressure * roof_hugger_purlin_line.inputs.spacing #go from pressure to line load
 
     num_nodes = length(z)
@@ -2333,7 +2335,7 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
         qy = q .* cos(deg2rad(roof_hugger_purlin_line.inputs.roof_slope)) .* ones(Float64, num_nodes)
     end
 
-    # #Calculate the load locations for ThinWalledBeam, from the RoofHugger + purlin shear center.  
+    # #Calculate the load locations for the beam model, from the RoofHugger + purlin shear center.  
     # ax_purlin_section = Vector{Float64}(undef, num_purlin_sections)
     # ay_purlin_section = Vector{Float64}(undef, num_purlin_sections)
 
@@ -2376,124 +2378,160 @@ function thin_walled_beam_interface(roof_hugger_purlin_line)
 end
 
 
+"""
+    plaut_beam_solve(roof_hugger_purlin_line, z, end_boundary_conditions, supports)
+
+Solve the RoofHugger + purlin beam with PlautBeamElement and return the deflections u, v and twist ϕ at `z`,
+plus the nodal property arrays the downstream code uses (Ix, Iy, Ixy, J, Cw, E, G, ax, ay, kx, kϕ, ay_kx).
+Supports and end conditions come from `thin_walled_beam_interface`; the solver setup follows
+`PurlinLine.plaut_beam_interface`, so the existing and retrofit roofs use the same beam solver.
+
+Each purlin line segment (end bay, interior bay, lap) has its own combined purlin + RoofHugger section,
+purlin material, deck springs and load offsets; the mesh has a node at every support, bridging point and
+segment end, so each element lies within one segment.
+
+The load acts at the top of the RoofHugger (offset `ay` from the shear center). There are two lateral
+springs: the existing deck at the top of the purlin (ay_kx_existing = h - ys) and the new deck at the top of
+the RoofHugger (ay_kx_new = depth - ys). They are combined as in RoofHugger since 2022 (commit 94e2078):
+one lateral spring at the shear center (ay_kx = 0) and the spring offsets added to the rotational stiffness,
+
+    kx    = kx_existing + kx_new
+    ay_kx = 0
+    kϕ    = kϕ_existing + kϕ_new + ay_kx_existing kx_existing + ay_kx_new kx_new
+
+This is kept on purpose; see STUDY_NOTES.md for why it is approximate and the exact alternative.
+"""
+function plaut_beam_solve(roof_hugger_purlin_line, z, end_boundary_conditions, supports)
+
+    all(end_boundary_conditions .== "simply-supported") || error("PlautBeamElement interface currently only supports simply-supported (pinned) ends, not cantilever")
+
+    to_dof_condition(u_status, v_status, ϕ_status) = (u_status, "free", v_status, "free", ϕ_status, "free")
+    bc_left = to_dof_condition(supports[1][2], supports[1][3], supports[1][4])
+    bc_right = to_dof_condition(supports[end][2], supports[end][3], supports[end][4])
+    supports_and_bridging = [s[1] for s in supports]
+    interior_supports = supports_and_bridging[2:end-1]
+    interior_dofs = [to_dof_condition(s[2], s[3], s[4]) for s in supports[2:end-1]]
+
+    segments = roof_hugger_purlin_line.inputs.segments
+    num_segments = length(segments)
+    segment_ends = cumsum([segments[i][1] for i = 1:num_segments])
+    purlin_line_length = segment_ends[end]
+
+    #Section, material, combined deck spring and load offsets of each segment.
+    seg_section = Vector{PlautBeamElement.Section}(undef, num_segments)
+    seg_material = Vector{PlautBeamElement.Material}(undef, num_segments)
+    seg_restraint = Vector{PlautBeamElement.Restraint}(undef, num_segments)
+    seg_deck = Vector{NTuple{6, Float64}}(undef, num_segments)
+    for i = 1:num_segments
+        #length, DL, purlin section, RoofHugger section, purlin material, RoofHugger material, RoofHugger punchout
+        purlin_index, hugger_index, material_index = segments[i][3], segments[i][4], segments[i][5]
+        cs = roof_hugger_purlin_line.roof_hugger_purlin_cross_section_data[i]
+        sp = cs.section_properties
+        E_i, ν_i = roof_hugger_purlin_line.inputs.purlin_material_properties[material_index][1:2]
+        h = roof_hugger_purlin_line.inputs.purlin_cross_section_dimensions[purlin_index][5]
+        depth = roof_hugger_purlin_line.inputs.roof_hugger_cross_section_dimensions[hugger_index][4] + h   #out to out RoofHugger + purlin
+
+        #Load at the center of the top flange in x, at the top of the RoofHugger in y.
+        center_top_flange_node_index = sum(cs.n) + sum(cs.n_radius) + 2 - cs.n[end] - cs.n_radius[end] - floor(Int, cs.n[end-1]/2)
+        ax = cs.node_geometry[center_top_flange_node_index, 1] - sp.xs
+        ay = depth - sp.ys
+
+        #Existing deck at the top of the purlin, new deck at the top of the RoofHugger.
+        kx_e, kϕ_e = roof_hugger_purlin_line.bracing_data[i].kx, roof_hugger_purlin_line.bracing_data[i].kϕ
+        kx_n, kϕ_n = roof_hugger_purlin_line.new_deck_bracing_data[i].kx, roof_hugger_purlin_line.new_deck_bracing_data[i].kϕ
+        ay_kx_e, ay_kx_n = h - sp.ys, depth - sp.ys
+
+        #Lateral springs moved to the shear center, offsets added to kϕ, as in RoofHugger since 2022 (see docstring).
+        kx = kx_e + kx_n
+        ay_kx = 0.0
+        kϕ = kϕ_e + kϕ_n + ay_kx_e * kx_e + ay_kx_n * kx_n
+
+        seg_section[i] = PlautBeamElement.Section(Ix=sp.Ixx, Iy=sp.Iyy, Ixy=-sp.Ixy, J=sp.J, Cw=sp.Cw, ax=ax, ay=ay)
+        seg_material[i] = PlautBeamElement.Material(E=E_i, G=E_i / (2 * (1 + ν_i)))
+        seg_restraint[i] = PlautBeamElement.Restraint(kx=kx, kϕ=kϕ, ay_kx=ay_kx)
+        seg_deck[i] = (kx_e, kx_n, ay_kx_e, ay_kx_n, kϕ_e, kϕ_n)
+    end
+
+    #One element length for the whole beam with a node on every support, bridging point and segment end: the GCD
+    #of the distances between them, subdivided so the shortest span has at least 40 elements.
+    breakpoints = sort(unique([0.0; supports_and_bridging; segment_ends]))
+    g = reduce(gcd, rationalize.(diff(breakpoints); tol = 1e-6))
+    Le = Float64(g / ceil(Int, g / (minimum(diff(supports_and_bridging)) / 40)))
+    nel = round(Int, purlin_line_length / Le)
+    segment_of(zi) = clamp(searchsortedfirst(segment_ends, zi), 1, num_segments)
+    element_segment = [segment_of((e - 0.5) * purlin_line_length / nel) for e = 1:nel]
+
+    #Line load and roof slope. Keep the ThinWalledBeam convention: no roof-slope component under uplift (q<0).
+    q = roof_hugger_purlin_line.applied_pressure * roof_hugger_purlin_line.inputs.spacing
+    θ = q < 0 ? 0.0 : deg2rad(roof_hugger_purlin_line.inputs.roof_slope)
+
+    model = PlautBeamElement.BeamModel(L=purlin_line_length, nel=nel, section=seg_section[element_segment],
+        material=seg_material[element_segment], restraint=seg_restraint[element_segment], q=q, θ=θ,
+        bc_left=bc_left, bc_right=bc_right, interior_supports=interior_supports, interior_dofs=interior_dofs)
+    sol = PlautBeamElement.solve_beam(model)
+
+    #Evaluate at the existing z mesh. z is a cumulative sum, so its last entry can overshoot L by roundoff; clamp it.
+    z_eval = clamp.(z, 0.0, purlin_line_length)
+    u = PlautBeamElement.lateral_deflection.(Ref(sol), z_eval)
+    v = PlautBeamElement.vertical_deflection.(Ref(sol), z_eval)
+    ϕ = PlautBeamElement.twist.(Ref(sol), z_eval)
+
+    #Nodal property arrays follow the segments (a node on a segment end takes the segment to its left).
+    node_segment = [segment_of(zi - 1e-9) for zi in z_eval]
+    nodal(f, v) = [f(v[i]) for i in node_segment]
+    properties = (Ix = nodal(s -> s.Ix, seg_section), Iy = nodal(s -> s.Iy, seg_section), Ixy = nodal(s -> s.Ixy, seg_section),
+                  J = nodal(s -> s.J, seg_section), Cw = nodal(s -> s.Cw, seg_section),
+                  E = nodal(m -> m.E, seg_material), G = nodal(m -> m.G, seg_material),
+                  ax = nodal(s -> s.ax, seg_section), ay = nodal(s -> s.ay, seg_section),
+                  kx = nodal(r -> r.kx, seg_restraint), kϕ = nodal(r -> r.kϕ, seg_restraint), ay_kx = nodal(r -> r.ay_kx, seg_restraint))
+
+    roof_hugger_purlin_line.deck_springs = DeckSprings(nodal(d -> d[1], seg_deck), nodal(d -> d[2], seg_deck), nodal(d -> d[3], seg_deck),
+                                                       nodal(d -> d[4], seg_deck), nodal(d -> d[5], seg_deck), nodal(d -> d[6], seg_deck))
+
+    return u, v, ϕ, properties
+
+end
+
 
 function beam_column_interface(roof_hugger_purlin_line)
 
     #Discretize purlin line.
-    # member_definitions, dz, z, m = discretize_roof_hugger_purlin_line(roof_hugger_purlin_line)
     member_definitions, dz, z, m = PurlinLine.discretize_purlin_line(roof_hugger_purlin_line)
-
     num_nodes = length(z)
-    # #Define the number of purlin cross-sections.
-    # num_purlin_sections = size(roof_hugger_purlin_line.inputs.purlin_cross_section_dimensions)[1]
 
-    # #Initialize an array of tuples to hold the free flange section properties.
-    # section_properties = Vector{Tuple{Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,}}(undef, num_purlin_sections)
+    #Free flange (of the purlin) section, material and springs of each segment, at the nodes: section by the
+    #segment's purlin cross-section (segments[i][3]), material by segments[i][5], springs and shear flow by segment.
+    segments = roof_hugger_purlin_line.inputs.segments
+    node_segment = PurlinLine.segment_of_nodes(roof_hugger_purlin_line, z)
+    ff(i) = roof_hugger_purlin_line.free_flange_cross_section_data[segments[i][3]].section_properties
+    A = [ff(i).A for i in node_segment]
+    Ix = [ff(i).Ixx for i in node_segment]
+    Iy = [ff(i).Iyy for i in node_segment]
+    J = [ff(i).J for i in node_segment]
+    Cw = [ff(i).Cw for i in node_segment]
+    xc = [ff(i).xc for i in node_segment]
+    yc = [ff(i).yc for i in node_segment]
+    xs = [ff(i).xs for i in node_segment]
+    ys = [ff(i).ys for i in node_segment]
 
-    # for i = 1:num_purlin_sections
-
-        # purlin_section_index = roof_hugger_purlin_line.inputs.segments[i][2]
-
-           	#length, DL, purlin section_properties, Hugger section properties, purlin material_properties, Hugger material properties, Hugger punchout dimensions
-
-
-    #     purlin_section_index = roof_hugger_purlin_line.inputs.segments[1][3]  #keep constant
-
-    #     Af = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.A
-    #     Ixf = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.Ixx
-    #     Iyf = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.Iyy
-    #     Jf = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.J
-    #     Cwf = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.Cw
-    #     xcf = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.xc
-    #     ycf = roof_hugger_purlin_line.free_flange_cross_section_data[purlin_section_index].section_properties.yc
-    #     # xsf = roof_hugger_purlin_line.free_flange_cross_section_data[i].section_properties.xs
-    #     # ysf = roof_hugger_purlin_line.free_flange_cross_section_data[i].section_properties.ys
-
-    #     xsf = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.xs  #keep constant
-    #     ysf = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.ys
-
-    #     section_properties[i] = (Af, Ixf, Iyf, Jf, Cwf, xcf, ycf, xsf, ysf)
-
-    # end
-
-    A = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.A .* ones(Float64, num_nodes)
-    Ix = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.Ixx .* ones(Float64, num_nodes)
-    Iy = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.Iyy .* ones(Float64, num_nodes)
-    J = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.J .* ones(Float64, num_nodes)
-    Cw = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.Cw .* ones(Float64, num_nodes)
-    xc = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.xc .* ones(Float64, num_nodes)
-    yc = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.yc .* ones(Float64, num_nodes)
-    xs = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.xs .* ones(Float64, num_nodes)
-    ys = roof_hugger_purlin_line.free_flange_cross_section_data[1].section_properties.ys .* ones(Float64, num_nodes)
-
+    #Shear center offsets of the free flange from its centroid.
     xo = -(xc .- xs)
     yo = yc .- ys
- 
     Io = Ix .+ Iy .+ A .* (xo.^2 + yo.^2)
 
-
-    # #Define BeamColumn material property inputs.
-    # num_purlin_materials = size(roof_hugger_purlin_line.inputs.purlin_material_properties)[1]
-
-    # material_properties = Vector{Tuple{Float64, Float64}}(undef, num_purlin_materials)
-
-    # for i = 1:num_purlin_materials
-
-    #     material_properties[i] = (roof_hugger_purlin_line.inputs.purlin_material_properties[i][1], roof_hugger_purlin_line.inputs.purlin_material_properties[i][2])
-
-    # end
-
-    E = roof_hugger_purlin_line.inputs.purlin_material_properties[1][1] .* ones(Float64, num_nodes)
-    ν = roof_hugger_purlin_line.inputs.purlin_material_properties[1][2] .* ones(Float64, num_nodes)
+    E = [roof_hugger_purlin_line.inputs.purlin_material_properties[segments[i][5]][1] for i in node_segment]
+    ν = [roof_hugger_purlin_line.inputs.purlin_material_properties[segments[i][5]][2] for i in node_segment]
     G = E ./ (2 .* (1 .+ ν))
 
-   
-    # num_purlin_segments = size(roof_hugger_purlin_line.bracing_data)[1]
-
-    #Define kxf along the purlin line.
-    # kxf_segments = [roof_hugger_purlin_line.free_flange_data[i].kxf for i=1:num_purlin_segments]
-
-    kx = roof_hugger_purlin_line.free_flange_data[1].kxf .* ones(Float64, num_nodes) #keep constant
-
-    # num_nodes = length(z)
-    # kxf = zeros(Float64, num_nodes)
-    # kxf .= kxf_segments[m]
-
-    #There is no kyf assumed.
+    kx = [roof_hugger_purlin_line.free_flange_data[i].kxf for i in node_segment]
     ky = zeros(Float64, num_nodes)
-
-    #Define kϕf along the purlin line.
-    # kϕf_segments = [roof_hugger_purlin_line.free_flange_data[i].kϕf for i=1:num_purlin_segments]
-
-    kϕ = roof_hugger_purlin_line.free_flange_data[1].kϕf .* ones(Float64, num_nodes)  #keep constant
-
-    # kϕf = zeros(Float64, num_nodes)
-    # kϕf .= kϕf_segments[m]    
-
-    #Assume the lateral spring acts at the free flange centroid.  This means hx =hy = 0.
+    kϕ = [roof_hugger_purlin_line.free_flange_data[i].kϕf for i in node_segment]
     hx = zeros(Float64, num_nodes)
     hy = zeros(Float64, num_nodes)
-
-    #Define shear flow force in free flange.
-
-    #Define the purlin segment properties.
-    # kH_segments = [roof_hugger_purlin_line.free_flange_data[i].kH for i=1:num_purlin_segments]
-
-    kH = roof_hugger_purlin_line.free_flange_data[1].kH   #keep constant
-
-    # kH = zeros(Float64, num_nodes)
-    # kH .= kH_segments[m]
-
-    #The shear flow is applied at the free flange centerline.  The distance ay in StructuresKit.BeamColumn is the distance from the shear center to the load along the centroidal y-axis.   Since the shear center for just the free flange is close to the free flange centerline, assume ay= 0.  
+    kH = [roof_hugger_purlin_line.free_flange_data[i].kH for i in node_segment]
 
     ay = zeros(Float64, num_nodes)
-
-    #There is no qyf so this can be set to zero.
     ax = zeros(Float64, num_nodes)
-
-    #Define supports.   Combine frame supports and intermediate bridging here.
-    # supports = sort(unique([roof_hugger_purlin_line.inputs.support_locations; roof_hugger_purlin_line.inputs.bridging_locations]))
-
 
     supports_and_bridging = sort(unique([roof_hugger_purlin_line.inputs.support_locations; roof_hugger_purlin_line.inputs.bridging_locations]))
 
@@ -2548,36 +2586,27 @@ end
 
 
 function calculate_free_flange_axial_force(Mxx, roof_hugger_purlin_line)
-    #this may not need to be updated, could use PurlinLine version
-    # num_purlin_sections = size(roof_hugger_purlin_line.inputs.purlin_cross_section_dimensions)[1]
 
-    # P_unit = zeros(Float64, num_purlin_sections)
+    #Free flange axial force per unit strong-axis moment for each segment, from the reference stress of the
+    #segment's CUFSM local buckling analysis (Mxx = 1), integrated over the purlin free flange (bottom flange and lip,
+    #up to the web node at H/5). The sign convention for P is + (compression), - (tension).
+    segments = roof_hugger_purlin_line.inputs.segments
+    P_unit = Vector{Float64}(undef, length(segments))
+    for i in eachindex(segments)
+        purlin_index = segments[i][3]
+        cs = roof_hugger_purlin_line.purlin_cross_section_data[purlin_index]
+        web_index = cs.n[1] + cs.n_radius[1] + cs.n[2] + cs.n_radius[2] + 1 + 1
+        node = roof_hugger_purlin_line.local_buckling_xx_pos[i].CUFSM_data.node
+        dx = diff(node[1:web_index, 2])
+        dy = diff(node[1:web_index, 3])
+        s = [0; cumsum(sqrt.(dx.^2 .+ dy.^2))]   #line coordinates around free flange
+        t = roof_hugger_purlin_line.inputs.purlin_cross_section_dimensions[purlin_index][2]
+        P_unit[i] = integrate(s, node[1:web_index, 8]) * t
+    end
 
-    #Loop over the purlin cross-sections in the line.
-    # for i = 1:num_purlin_sections
-
-        #Find web node at H/5.
-    web_index = roof_hugger_purlin_line.purlin_cross_section_data[1].n[1] + roof_hugger_purlin_line.purlin_cross_section_data[1].n_radius[1] + roof_hugger_purlin_line.purlin_cross_section_data[1].n[2] + roof_hugger_purlin_line.purlin_cross_section_data[1].n_radius[2] + 1 + 1
-
-    #Use the local_buckling_xx_pos node geometry and reference stress from CUFSM (Mxx = 1).
-    dx = diff(roof_hugger_purlin_line.local_buckling_xx_pos[1].CUFSM_data.node[1:web_index,2])
-    dy = diff(roof_hugger_purlin_line.local_buckling_xx_pos[1].CUFSM_data.node[1:web_index,3])
-    ds = sqrt.(dx.^2 .+ dy.^2)
-    s = [0; cumsum(ds)]   #line coordinates around free flange
-
-    #Integrate the reference stress (Mxx = 1.0) in the free flange to find the reference axial force.   
-    stress = roof_hugger_purlin_line.local_buckling_xx_pos[1].CUFSM_data.node[1:web_index,8] 
-    t = roof_hugger_purlin_line.inputs.purlin_cross_section_dimensions[1][2]
-    P_unit = integrate(s, stress) * t
-
-    # end
-
-    P = P_unit .* Mxx
-
-    #Scale the reference axial force along the purlin line to define the axial force in the free flange.
-    #The sign convention for P is + (compression), - (tension) to match StructuresKit.BeamColumn.
-    # dz = diff(roof_hugger_purlin_line.model.z)
-    # P = Mesh.create_line_element_property_array(member_definitions, roof_hugger_purlin_line.model.m, dz, P_unit, 3, 1) .* Mxx
+    #Scale the reference axial force along the purlin line (Mxx is at the purlin line z mesh).
+    member_definitions, dz, z, m = PurlinLine.discretize_purlin_line(roof_hugger_purlin_line)
+    P = P_unit[PurlinLine.segment_of_nodes(roof_hugger_purlin_line, z)] .* Mxx
 
     return P
 
@@ -2603,14 +2632,19 @@ function analysis(roof_hugger_purlin_line)
 
     z, Ix, Iy, Ixy, J, Cw, E, G, kx, kϕ, ay_kx, qx, qy, ax, ay, end_boundary_conditions, supports = RoofHugger.thin_walled_beam_interface(roof_hugger_purlin_line)
 
-    #Set up ThinWalledBeam model.
-    roof_hugger_purlin_line.model = ThinWalledBeam.solve(z, Ix, Iy, Ixy, J, Cw, E, G, kx, kϕ, ay_kx, qx, qy, ax, ay, end_boundary_conditions, supports)
+    #Solve the RoofHugger + purlin beam model with PlautBeamElement (Plaut & Moen 2021), the same solver
+    #PurlinLine uses for the existing roof, with per-segment sections and deck springs at their own heights.
+    #The section, spring and load offset arrays from thin_walled_beam_interface (segment 1 only) are replaced
+    #by the per-segment ones.
+    u, v, ϕ, p = plaut_beam_solve(roof_hugger_purlin_line, z, end_boundary_conditions, supports)
+    (; Ix, Iy, Ixy, J, Cw, E, G, ax, ay, kx, kϕ, ay_kx) = p
 
-    # #Solve ThinWalledBeam model.
-    # roof_hugger_purlin_line.model = ThinWalledBeam.solve(model)
+    #Wrap the PlautBeamElement results in the same .inputs.*/.outputs.u/v/ϕ shape ThinWalledBeam.Model used,
+    #so downstream code needs no changes.
+    roof_hugger_purlin_line.model = (inputs=(z=z, Ix=Ix, Iy=Iy, Ixy=Ixy, J=J, Cw=Cw, E=E, G=G, ax=ax, ay=ay, ay_kx=ay_kx, kx=kx, kϕ=kϕ, qx=qx, qy=qy, end_boundary_conditions=end_boundary_conditions, supports=supports), outputs=(u=u, v=v, ϕ=ϕ))
 
     #Calculate purlin line internal forces and moments from deformations, add them to data structure.
-    Mxx, Myy, Vxx, Vyy, T, B = PurlinLine.calculate_internal_forces(z, roof_hugger_purlin_line.model.outputs.u, roof_hugger_purlin_line.model.outputs.v, roof_hugger_purlin_line.model.outputs.ϕ, E, G, Ix, Iy, J, Cw)
+    Mxx, Myy, Vxx, Vyy, T, B = PurlinLine.calculate_internal_forces_by_segment(roof_hugger_purlin_line, z, roof_hugger_purlin_line.model.outputs.u, roof_hugger_purlin_line.model.outputs.v, roof_hugger_purlin_line.model.outputs.ϕ, E, G, Ix, Iy, J, Cw)
 
     num_nodes = length(roof_hugger_purlin_line.model.inputs.z)
     P = zeros(Float64, num_nodes)  #No axial force in purlin for now.  Could be added later.
@@ -2639,7 +2673,7 @@ function analysis(roof_hugger_purlin_line)
     roof_hugger_purlin_line.free_flange_model = PlautBeamColumnElement.solve(z, Af, Ixf, Iyf, Iof, Jf, Cwf, E, G, axf, ayf, kxf, kyf, kϕf, hxf, hyf, qxf, qyf, Pf, end_boundary_conditions, supports; xo = xof, yo = yof)
 
     #Calculate internal forces in the free flange.
-    Mxxf, Myyf, Vxxf, Vyyf, Tf, Bf = PurlinLine.calculate_internal_forces(z, roof_hugger_purlin_line.free_flange_model.outputs.u, roof_hugger_purlin_line.free_flange_model.outputs.v, roof_hugger_purlin_line.free_flange_model.outputs.ϕ, E, G, Ixf, Iyf, Jf, Cwf)
+    Mxxf, Myyf, Vxxf, Vyyf, Tf, Bf = PurlinLine.free_flange_internal_forces(roof_hugger_purlin_line.free_flange_model, z)   #element equilibrium
 
     #Add free flange internal forces to data structure.
     roof_hugger_purlin_line.free_flange_internal_forces = PurlinLine.InternalForceData(Pf, Mxxf, Myyf, Vxxf, Vyyf, Tf, Bf)
